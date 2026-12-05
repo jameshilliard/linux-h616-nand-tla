@@ -10,7 +10,10 @@ READ, WRITE = "MtdOobProviderRead", "MtdOobStagedWrite"
 modules = {READ: dict(invariants=["ByteIdentity", "NoOvercount", "ReturnedStart"],
                       actions=["ReadPage"]),
            WRITE: dict(invariants=["NoPartialProgram", "SlotOwnership", "ReportedStatus"],
-                       actions=["Enter", "IO", "Finish"])}
+                       actions=["Enter", "IO", "Finish"]),
+           "MtdOobConcat": dict(invariants=["Admission","Complete"], actions=["Admit","Transfer"]),
+           "MtdDocg3Bch": dict(invariants=["CorrectOutput"], actions=["Route"]),
+           "MtdDocg3ReadEcc": dict(invariants=["Result"], actions=["Page"])}
 
 
 def read(outer=0, inner=0, at=0, off=0, count=17, auto=False, one=True, data=0):
@@ -26,7 +29,7 @@ def cases():
     result = []
 
     def add(module, name, rows, mutation="none", failure=None):
-        key = "Requests" if module == READ else "Scripts"
+        key = "Scripts" if module == WRITE else "Requests"
         result.append(dict(module=module, name="provider-"+name, expected=failure,
                            kind="mutation" if failure else "positive",
                            constants={key: tuple(rows), "Mutation": mutation}))
@@ -54,6 +57,20 @@ def cases():
         "prefer-stale", "NoPartialProgram")
     add(WRITE, "slot-reuse", [staged(op(0,0,1,10),op(0,1,0,20))],
         "keep-slot", "SlotOwnership")
+    def concat(a,b,p,o,n,d):
+        return dict(first=a,second=b,page=p,off=o,oob=n,data=d)
+    add("MtdOobConcat","member-walk",
+        [concat(a,b,p,o,n,d) for a,b,p,o,n,d in product((1,3),(1,3),range(4),
+                                                         range(3),range(14),range(2))])
+    add("MtdOobConcat","first-capacity",[concat(3,1,1,0,6,0)],
+        "first-only","Admission")
+    add("MtdOobConcat","data-done-before-spare",[concat(3,1,1,0,4,1)],
+        "stop-at-data","Complete")
+    for mutation,failure in (("none",None),("copy-before-correction","CorrectOutput")):
+        result.append(dict(module="MtdDocg3Bch",name="provider-bch-"+mutation,expected=failure,
+                           kind="mutation" if failure else "positive",constants=dict(Mutation=mutation)))
+    add("MtdDocg3ReadEcc","page-ecc-status",product(range(-2,5),repeat=3))
+    add("MtdDocg3ReadEcc","clean-final-page",[(3,0)],"last-page","Result")
     return result
 
 

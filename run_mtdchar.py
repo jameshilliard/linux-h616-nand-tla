@@ -21,7 +21,7 @@ import run as tlc
 REFERENCE = HERE / "reference/mtdchar-chunks"
 FUNCTIONS = ["mtdchar_req_valid", "mtdchar_data_pages", "adjust_oob_length", "mtdchar_adjust_io_lengths",
              "mtdchar_next_offset", "mtdchar_oob_tail_valid", "mtdchar_oob_write_len",
-             "mtdchar_write_ioctl", "mtdchar_read_ioctl"]
+             "mtdchar_prepare_chunk", "mtdchar_write_ioctl", "mtdchar_read_ioctl"]
 MODEL = dict(invariants=["SourcePlan", "SourceBytes", "SourceBounds", "SourceOnce",
                          "SourceReturn", "SourceComplete"], actions=["Next"],
              dependencies=["NandMtdCharChunks"])
@@ -63,7 +63,8 @@ def source_functions(source, core, headers=None):
             raise ValueError("the backing-page planner needs the matching kernel headers")
         extra = {"mtd.h": ["mtd_get_master_ofs"] +
                  (["mtd_oob_write_region"] if "mtd_oob_write_region(" in source else []),
-                 "mtdcore.h": ["mtd_oob_page_offset"]}
+                 "mtdcore.h": ["mtd_oob_page_offset"] +
+                 (["mtd_oob_span", "mtd_oob_span_len"] if "mtd_oob_span_len(" in core else [])}
     names = [n for n in FUNCTIONS if n + "(" in source]
     core_names = [n for n in ("mtd_oob_range_valid", "mtd_check_oob_ops") if n + "(" in core]
     return {**extra, "mtdcore.c": core_names, "mtdchar.c": names}
@@ -85,7 +86,8 @@ def source_checks(source, core, abi, *, baseline=False, tail_control=False, cc="
                 flags=["-DCHECK_FIXED=" + str(int(not baseline)),
                        "-DCHECK_TAIL_CONTROL=" + str(int(tail_control)),
                        "-DCHECK_PROVIDER_OOB=" + str(int("master.oob_write_per_page" in source or
-                                                         "mtdchar_oob_write_len(" in source)),
+                                                         "mtdchar_oob_write_len(" in source or
+                                                         "mtdchar_prepare_chunk(" in source)),
                        "-DCHECK_OOB_TAILS=" + str(int("mtdchar_next_offset(" in source))],
                 expected="MTDCHAR V1 TAIL CONTROL CHECKS PASSED" if tail_control else
                          "MTDCHAR CHUNK CHECKS PASSED", artifacts=["calls.jsonl"],
@@ -172,10 +174,14 @@ def main():
     candidate = args.candidate_source.read_text() if args.candidate_source else src["candidate.c"]
     if args.v2:
         candidate = v2_candidate(candidate)
+    # The coverage collector consumes GCC's JSON gcov format. Clang still
+    # runs the same sanitizer checks and produces the same source traces.
+    version = subprocess.check_output([args.cc, "--version"], text=True).splitlines()[0]
+    coverage = "clang" not in version.lower()
     source_checks(src["candidate.c"], src["mtdcore.c"], src["mtd-abi.h"],
-                  tail_control=True, cc=args.cc)
+                  tail_control=True, cc=args.cc, coverage=coverage)
     old_out, old = source_checks(src["baseline.c"], src["mtdcore.c"], src["mtd-abi.h"],
-                                 baseline=True, cc=args.cc)
+                                 baseline=True, cc=args.cc, coverage=coverage)
     core = (args.candidate_source.with_name("mtdcore.c").read_text()
             if args.candidate_source and "mtd_oob_range_valid(" in candidate else src["mtdcore.c"])
     headers = None
@@ -183,7 +189,8 @@ def main():
         path = args.candidate_source
         headers = {"mtdcore.h": path.with_name("mtdcore.h").read_text(),
                    "mtd.h": (path.parents[2] / "include/linux/mtd/mtd.h").read_text()}
-    new_out, new = source_checks(candidate, core, src["mtd-abi.h"], cc=args.cc, headers=headers)
+    new_out, new = source_checks(candidate, core, src["mtd-abi.h"], cc=args.cc,
+                                 coverage=coverage, headers=headers)
     if args.source_only:
         return 0
     opts = ["--timeout", str(args.timeout)] + (["--download"] if args.download else [])

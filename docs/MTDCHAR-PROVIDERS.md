@@ -11,6 +11,10 @@ the medium?
 | DiskOnChip G3 AUTO reads | Physical bytes 0–6 and 15, in order | Returning ECC bytes instead of the last free byte |
 | Staged and programmed writes | Medium contents and pending slot after each call | Programming the first page of a rejected mixed write, overriding explicit OOB, or reusing an already-consumed slot |
 | Short transfers | Both remaining streams must be representable at the next address | Retrying without progress or skipping part of a spare area |
+| Concat members | Sequence of physical page and spare-column pairs, with a different capacity on either side | Programming a prefix of an invalid write or ending a read when only its data buffer is full |
+| ECC across calls | Most severe ECC status seen, independent of optional numeric counts | Losing an earlier error on a later clean read |
+| DiskOnChip G3 BCH output | Destination and bit number in the returned data or selected OOB layout | Copying spare bytes before correcting them |
+| DiskOnChip G3 multi-page ECC | Maximum corrected bits on one page, with errors taking precedence | Losing an earlier correction when the last page is clean |
 
 Run `python3 run_mtdchar_model.py --download` and
 `python3 run_mtdchar_providers.py --download` for bounded TLC exploration.
@@ -30,7 +34,13 @@ The first command runs the candidate's real ioctl, OOB layout, partition
 translation, concatenation and driver functions with tagged RAM pages. It
 also checks failed programming and retry, both OneNAND read implementations,
 spare-only and combined OneNAND writes, bad-block marker placement, unaligned
-partition ends, and progress returned to userspace. The second
+partition ends, and progress returned to userspace. With the member-aware
+implementation it also checks both orders of unequal member capacities,
+first-page OOB offsets, error precedence with and without numeric counters,
+and rejection before the first program. With split BCH buffers it checks
+every decoded bit position in the 527-byte data/spare/parity codeword in
+PLACE, AUTO and RAW modes, followed by a clean page. The BCH decoder supplies
+synthetic positions; its mathematics and the controller are not tested. The second
 checks traces from the generic chunker against the TLA+ planner. The results
 record which function bodies ran. Neither run accesses flash or establishes
 OneNAND command timing, ECC-engine behavior, power-fail guarantees or

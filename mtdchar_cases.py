@@ -49,6 +49,8 @@ def cases():
             fault_rows.append(request(o=o, avail=avail if o else 0, data=data,
                                       spare=spare, read=read, symmetric=sym))
     add("all-fault-positions", fault_rows, faults=True)
+    add("mutation-counters-only", [request(data=12, spare=0)], "counters-only",
+        "EccPriority", faults=True, kind="mutation")
     # Spare may outlast the payload; success must complete both streams.
     add("excess-oob-and-eof", [request(data=d, spare=o, start=start, read=read,
                                       symmetric=sym, size=24)

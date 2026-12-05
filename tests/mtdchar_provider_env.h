@@ -18,7 +18,7 @@ struct mtd_concat { struct mtd_info mtd; int num_subdev; struct mtd_info *subdev
 #define CONCAT(m) ((struct mtd_concat *)(m))
 struct docg3 {
 	int reliable, oob_autoecc;
-	struct { int lock; } *cascade;
+	struct { int lock, bch; } *cascade;
 	loff_t oob_write_ofs;
 	u8 oob_write_buf[DOC_LAYOUT_OOB_SIZE];
 };
@@ -31,11 +31,30 @@ static u8 spare_at(unsigned page, unsigned byte) { return (page*31+byte)%251; }
 #define mutex_lock(p) assert(lock_depth++ == 0)
 #define mutex_unlock(p) assert(lock_depth-- == 1)
 #define doc_read_page_ecc_init(d,n) 0
-#define doc_get_bch_hw_ecc(d,b) ((void)(b))
+#define doc_get_bch_hw_ecc(d,b) memset(b,0,DOC_ECC_BCH_SIZE)
+#if CHECK_SPLIT_BCH
+static int ecc_row = -1, uncorrectable_row = -1, ecc_count, ecc_positions[DOC_ECC_BCH_T];
+#define doc_register_readb(d,r) ((int)row == ecc_row || (int)row == uncorrectable_row ? DOC_ECCCONF1_BCH_SYNDROM_ERR | DOC_ECCCONF1_PAGE_IS_WRITTEN : 0)
+#define BIT(n) (1U << (n))
+#define BUG_ON(p) assert(!(p))
+static u8 bitrev8(u8 b) {
+	u8 v=0;
+	for (unsigned i=0;i<8;i++) v=(v<<1)|((b>>i)&1);
+	return v;
+}
+static int bch_decode(int ctx, void *data, unsigned bytes, void *recv, u8 *ecc,
+		      void *syn, int *positions) {
+	assert(bytes == DOC_ECC_BCH_COVERED_BYTES);
+	if ((int)row == uncorrectable_row) return -EBADMSG;
+	if (ecc_count>0) memcpy(positions,ecc_positions,ecc_count*sizeof(*positions));
+	return ecc_count;
+}
+#else
 #define doc_register_readb(d,r) 0
+#define doc_ecc_bch_fix_data(d,b,h) 0
+#endif
 #define doc_read_page_finish(d) ((void)0)
 #define is_prot_seq_error(d) 0
-#define doc_ecc_bch_fix_data(d,b,h) 0
 #define doc_set_device_id(d,n) ((void)0)
 static int doc_read_page_prepare(struct docg3 *d, int b0, int b1, int pg, int ofs)
 {

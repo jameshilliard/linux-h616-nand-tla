@@ -21,6 +21,7 @@ typedef __u64 u64;
 #define noinline_for_stack
 #define GFP_KERNEL 0
 #define min_t(type, a, b) ((type)(a) < (type)(b) ? (type)(a) : (type)(b))
+#define min(a, b) ((a) < (b) ? (a) : (b))
 #define max(a, b) ((a) > (b) ? (a) : (b))
 /* Same arbitrary-multiple rounding as include/linux/math.h. */
 #define rounddown(x, y) ({ typeof(x) __x = (x); __x - (__x % (y)); })
@@ -58,6 +59,7 @@ struct mtd_info {
 		bool oob_write_per_page; /* earlier source revisions */
 		enum mtd_oob_write_mode oob_write_mode;
 		enum mtd_oob_write_mode (*oob_write_region)(struct mtd_info *, u64, u64 *);
+		struct mtd_info *(*oob_device)(struct mtd_info *, u64 *);
 	} master;
 	union { struct mtd_info *fixture_master, *parent; };
 	struct { u64 offset; } part;
@@ -70,6 +72,7 @@ struct mtd_info {
 	unsigned int flags, ecc_strength, bitflip_threshold;
 	struct mtd_ecc_stats ecc_stats;
 };
+struct mtd_oob_span { struct mtd_info *mtd; u64 start, len; };
 struct mtd_file_info { unsigned int mode; };
 struct file { void *private_data; };
 static struct mtd_info *mtd_get_master(struct mtd_info *mtd)

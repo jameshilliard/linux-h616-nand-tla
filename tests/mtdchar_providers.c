@@ -47,6 +47,164 @@ static int write_req(struct mtd_info *m, unsigned at, u8 *data, unsigned n, u8 *
 		.ooblen=o, .usr_oob=(uintptr_t)spare, .mode=mode };
 	return mtdchar_write_ioctl(m,&wr);
 }
+#if CHECK_MEMBER_SPANS
+static unsigned reads, member_writes, member_write_bytes;
+static int first_status, second_status;
+static bool count_ecc, counts_without_status;
+static int read_member(struct mtd_info *m, loff_t a, struct mtd_oob_ops *o)
+{
+	unsigned tag=*(unsigned *)m->priv, w=mtd_oobavail(m,o);
+	assert(a >= 0 && (u64)a<m->size && o->len<=m->size-a);
+	assert(o->ooblen <= (m->size/512-a/512)*w-o->ooboffs);
+	for (unsigned i=0;i<o->len;i++) o->datbuf[i]=tag+(a+i)/512;
+	for (unsigned i=0;i<o->ooblen;i++)
+		o->oobbuf[i]=tag+16*(a/512+(o->ooboffs+i)/w)+(o->ooboffs+i)%w;
+	o->retlen=o->len; o->oobretlen=o->ooblen;
+	int ret=reads==0 ? first_status : reads==1 ? second_status : 0;
+	++reads;
+	if (count_ecc && o->stats) {
+		o->stats->uncorrectable_errors=(ret==-EBADMSG);
+		o->stats->corrected_bitflips=(ret==-EUCLEAN ? 3 : 0);
+		o->stats->max_bitflips=(ret==-EUCLEAN ? 2 : 0);
+	}
+	if (counts_without_status && reads==1 && o->stats) {
+		o->stats->uncorrectable_errors=1;
+		o->stats->corrected_bitflips=3;
+		o->stats->max_bitflips=2;
+	}
+	return ret;
+}
+static int program_member(struct mtd_info *m, loff_t a, struct mtd_oob_ops *o)
+{
+	assert(!o->len && o->ooblen<=mtd_oobavail(m,o));
+	for (size_t j=0;j<o->ooblen;j++) assert(o->oobbuf[j]==member_write_bytes+j);
+	member_write_bytes+=o->ooblen; ++member_writes; o->oobretlen=o->ooblen;
+	return 0;
+}
+static void check_members(void)
+{
+	unsigned tags[]={0,128};
+	struct mtd_info a={.size=4096,.writesize=512,.erasesize=4096,.oobsize=16,
+		.flags=MTD_WRITEABLE,.priv=tags,._read_oob=read_member,._write_oob=program_member,
+		.master.oob_write_mode=MTD_OOB_WRITE_PER_PAGE}, b=a;
+	b.priv=tags+1;
+	/* Compute the available bytes independently with wide arithmetic. */
+	for (unsigned w=1;w<=1024;w*=2)
+	for (unsigned avail=1;avail<12;avail+=5)
+	for (unsigned col=0;col<w;col+=w>1 ? w-1 : 1) {
+		struct mtd_info big={.size=INT64_MAX,.writesize=w,.oobavail=avail};
+		const u64 starts[]={col,(1ULL<<36)+col,(u64)INT64_MAX/2+col};
+		size_t lens[]={0,1,avail,UINT32_MAX,SIZE_MAX};
+		for (unsigned x=0;x<sizeof(starts)/sizeof(*starts);x++)
+		for (unsigned y=0;y<sizeof(lens)/sizeof(*lens);y++)
+		for (unsigned off=0;off<=avail;off++) {
+			struct mtd_oob_ops op={.mode=MTD_OPS_AUTO_OOB,.ooboffs=off,.ooblen=lens[y]};
+			struct mtd_oob_span sp=mtd_oob_span(&big,starts[x]);
+			__uint128_t cap=(__uint128_t)(big.size/w-starts[x]/w)*avail;
+			cap=off<avail ? cap-off : 0;
+			assert(mtd_oob_span_len(&sp,&op)==(cap<lens[y] ? (size_t)cap : lens[y]));
+		}
+	}
+	struct mtd_concat c={.mtd=a,.num_subdev=2,.subdev={&a,&b}};
+	c.mtd.size=8192; c.mtd.master.oob_device=concat_oob_device;
+	c.mtd._read_oob=concat_read_oob; c.mtd._write_oob=concat_write_oob;
+	u8 spare[160],payload[512],src[160];
+	for (unsigned j=0;j<sizeof(src);j++) src[j]=j;
+	for (unsigned test=0;test<3;test++) {
+		a.oobavail=c.mtd.oobavail=(test==2 ? 4 : 8);
+		b.oobavail=(test==1 ? 4 : 8);
+		unsigned cap=a.oobavail+8*b.oobavail;
+		unsigned at=4096-512;
+		member_writes=member_write_bytes=0;
+		assert(write_req(&c.mtd,at,NULL,0,src,cap+1,MTD_OPS_AUTO_OOB)==-EINVAL);
+		assert(!member_writes && !member_write_bytes);
+		assert(!write_req(&c.mtd,at,NULL,0,src,cap,MTD_OPS_AUTO_OOB));
+		assert(member_writes==9 && member_write_bytes==cap);
+		for (unsigned off=0;off<a.oobavail;off++) {
+			unsigned n=2*a.oobavail+b.oobavail-off, start=4096-1024;
+			struct mtd_oob_ops o={.datbuf=payload,.len=1,.oobbuf=spare,
+				.ooblen=n,.ooboffs=off,.mode=MTD_OPS_AUTO_OOB};
+			memset(spare,0xce,sizeof(spare));
+			reads=0; assert(!mtd_read_oob(&c.mtd,start,&o));
+			assert(reads==2 && o.retlen==1 && payload[0]==6 && o.oobretlen==n);
+			if (!off) {
+				struct mtd_read_req r={.start=start,.len=1,.usr_data=(uintptr_t)payload,
+					.ooblen=n,.usr_oob=(uintptr_t)spare,.mode=MTD_OPS_AUTO_OOB};
+				memset(spare,0xce,sizeof(spare)); reads=0;
+				assert(!mtdchar_read_ioctl(&c.mtd,&r));
+				assert(r.start==start+1 && r.len==1 && r.ooblen==n);
+			}
+			for (unsigned j=0;j<n;j++) {
+				unsigned k=off+j;
+				assert(spare[j]==(k<2*a.oobavail ? 16*(6+k/a.oobavail)+k%a.oobavail
+								 : 128+k-2*a.oobavail));
+			}
+			assert(spare[n]==0xce);
+		}
+	}
+	/* Return values and numeric counters are separate provider interfaces. */
+	int statuses[]={0,-EUCLEAN,-EBADMSG,-EIO};
+	for (unsigned i=0;i<3;i++) for (unsigned j=0;j<4;j++) for (unsigned stats=0;stats<2;stats++) {
+		first_status=statuses[i]; second_status=statuses[j]; count_ecc=stats;
+		int want=j==3 ? -EIO : (i==2 || j==2) ? -EBADMSG : (i||j) ? -EUCLEAN : 0;
+		struct mtd_read_req r={.start=4096-512,.len=1,.usr_data=(uintptr_t)payload,
+			.ooblen=a.oobavail+b.oobavail,.usr_oob=(uintptr_t)spare,.mode=MTD_OPS_AUTO_OOB};
+		reads=0; assert(mtdchar_read_ioctl(&c.mtd,&r)==want && reads==2);
+		assert(r.start==4096-511 && r.len==1);
+		assert(r.ecc_stats.uncorrectable_errors==stats*((i==2)+(j==2)));
+		assert(r.ecc_stats.corrected_bitflips==3*stats*((i==1)+(j==1)));
+		assert(r.ecc_stats.max_bitflips==2*stats*(i==1||j==1));
+	}
+	first_status=-EBADMSG; second_status=0; count_ecc=false;
+	struct mtd_read_req r={.start=4096-512,.len=1,.usr_data=(uintptr_t)payload,
+		.ooblen=a.oobavail+b.oobavail,.usr_oob=(uintptr_t)spare,.mode=MTD_OPS_AUTO_OOB};
+	reads=0; copy_calls=0; fail_copy=5;
+	assert(mtdchar_read_ioctl(&c.mtd,&r)==-EFAULT && reads==2);
+	fail_copy=0; first_status=0;
+	r=(struct mtd_read_req){.start=4096-512,.len=1,.usr_data=(uintptr_t)payload,
+		.ooblen=a.oobavail+b.oobavail,.usr_oob=(uintptr_t)spare,.mode=MTD_OPS_AUTO_OOB};
+	counts_without_status=true; reads=0;
+	assert(mtdchar_read_ioctl(&c.mtd,&r)==-EBADMSG && reads==2);
+	assert(r.ecc_stats.uncorrectable_errors==1 && r.ecc_stats.corrected_bitflips==3 &&
+	       r.ecc_stats.max_bitflips==2);
+	counts_without_status=false;
+}
+#endif
+#if CHECK_SPLIT_BCH
+static void check_bch(struct mtd_info m)
+{
+	typeof(*doc.cascade) cascade={};
+	u8 data[1024],spare[32];
+	const unsigned base=DOC_LAYOUT_PAGES_PER_BLOCK*DOC_LAYOUT_BLOCK_FIRST_DATA;
+	m.size=(base+8)*512; doc.cascade=&cascade;
+	for (unsigned mode=0;mode<=MTD_OPS_RAW;mode++)
+	for (unsigned byte=0;byte<DOC_ECC_BCH_TOTAL_BYTES;byte++)
+	for (unsigned bit=0;bit<8;bit++) {
+		unsigned n=mode==MTD_OPS_AUTO_OOB ? 8 : 16;
+		struct mtd_req_stats stats={};
+		struct mtd_oob_ops o={.mode=mode,.len=sizeof(data),.datbuf=data,
+			.ooblen=2*n,.oobbuf=spare,.stats=&stats};
+		ecc_row=base; ecc_count=1; ecc_positions[0]=byte*8+bit;
+		int ret=doc_read_oob(&m,base*512,&o);
+		assert(ret==(mode!=MTD_OPS_RAW) && stats.corrected_bitflips==(mode!=MTD_OPS_RAW));
+		assert(stats.max_bitflips==(mode!=MTD_OPS_RAW));
+		assert(o.retlen==sizeof(data) && o.oobretlen==2*n);
+		for (unsigned j=0;j<sizeof(data);j++)
+			assert(data[j]==(u8)((base+j/512) ^ (mode!=MTD_OPS_RAW && j==byte && byte<512 ? 128>>bit : 0)));
+		for (unsigned j=0;j<2*n;j++) {
+			unsigned phys=lane(mode,j%n);
+			assert(spare[j]==(spare_at(base+j/n,phys) ^
+				(mode!=MTD_OPS_RAW && j<n && phys<8 && byte==512+phys ? 128>>bit : 0)));
+		}
+	}
+	struct mtd_req_stats stats={};
+	struct mtd_oob_ops o={.mode=MTD_OPS_PLACE_OOB,.len=sizeof(data),.datbuf=data,.stats=&stats};
+	uncorrectable_row=base+1; ecc_count=2; ecc_positions[0]=0; ecc_positions[1]=4159;
+	assert(doc_read_oob(&m,base*512,&o)==-EBADMSG && o.retlen==sizeof(data));
+	assert(stats.uncorrectable_errors==1 && stats.corrected_bitflips==2 && stats.max_bitflips==2);
+	ecc_row=uncorrectable_row=-1; doc.cascade=NULL;
+}
+#endif
 int main(void)
 {
 	struct mtd_info m = { .size=512*128, .writesize=512, .erasesize=512*8,
@@ -54,6 +212,12 @@ int main(void)
 		.master.oob_write_mode=MTD_OOB_WRITE_STAGED, .ooblayout=&layout,
 		._read_oob=doc_read_oob, ._write_oob=doc_write_oob };
 	struct mtd_info a=m, b=m;
+#if CHECK_MEMBER_SPANS
+	check_members();
+#endif
+#if CHECK_SPLIT_BCH
+	check_bch(m);
+#endif
 	a.parent=&m; b.parent=&a;
 	const unsigned origins[][2]={{0,0},{0,1},{511,2},{257,255}};
 	u8 data[1024], oob[96], old[16], scratch[16], source[48];
@@ -146,16 +310,26 @@ int main(void)
 	raw.master.oob_write_mode=MTD_OOB_WRITE_PER_PAGE;
 	raw._write_oob=raw_program;
 	struct mtd_concat c={ .mtd=m, .num_subdev=2, .subdev={&raw,&m} };
-	c.mtd.size=2*m.size; c.mtd.master.oob_write_region=concat_oob_write_region;
+	c.mtd.size=2*m.size;
+#if CHECK_MEMBER_SPANS
+	c.mtd.master.oob_device=concat_oob_device;
+#else
+	c.mtd.master.oob_write_region=concat_oob_write_region;
+#endif
 	c.mtd._write_oob=concat_write_oob;
 	struct mtd_concat outer={ .mtd=m, .num_subdev=2, .subdev={&raw,&c.mtd} };
-	outer.mtd.size=3*m.size; outer.mtd.master.oob_write_region=concat_oob_write_region;
+	outer.mtd.size=3*m.size; outer.mtd.master=c.mtd.master;
 	outer.mtd._write_oob=concat_write_oob;
 	b.parent=&outer.mtd; b.part.offset=m.size; b.size=c.mtd.size;
 	struct mtd_write_req wr={ .len=512, .ooblen=32, .mode=MTD_OPS_RAW };
 	wr.start=m.size-1024; assert(mtdchar_oob_tail_valid(&b,&wr));
 	wr.start=m.size-512; assert(!mtdchar_oob_tail_valid(&b,&wr));
+#if CHECK_MEMBER_SPANS
+	struct mtd_oob_span span=mtd_oob_span(&b,wr.start);
+	assert(span.mtd==&raw && span.len==512 && span.start==m.size-512);
+#else
 	u64 span=1024; assert(mtd_oob_write_region(&b,wr.start,&span)==MTD_OOB_WRITE_PER_PAGE && span==512);
+#endif
 	wr.start=m.size; wr.len=0; wr.ooblen=16; assert(mtdchar_oob_tail_valid(&b,&wr));
 	cnt=programs;
 	assert(!write_req(&b,m.size-1024,data,512,source,32,MTD_OPS_RAW));

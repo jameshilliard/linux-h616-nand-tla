@@ -33,7 +33,8 @@ class MtdCharInputs(unittest.TestCase):
                 self.assertTrue(r["hasData"] or not r["data"])
         self.assertEqual({c["constants"]["Mutation"] for c in rows if c["kind"] == "mutation"},
                          {"skip-admission", "small-oob-buffer", "split-oob-page", "uncoupled-data",
-                          "uncoupled-read-oob", "unaligned-data-chunk", "no-oob-advance", "leak-oob"})
+                          "uncoupled-read-oob", "unaligned-data-chunk", "no-oob-advance",
+                          "leak-oob", "counters-only"})
         self.assertTrue({"guard-zero","guard-short"} <=
                         {c["constants"]["Mutation"] for c in rows if c["kind"] == "positive"})
         self.assertEqual(sum(c["kind"] == "assumption" for c in rows), 2)

@@ -25,8 +25,12 @@ def main():
                                "mtd_ooblayout_get_databytes","mtd_ooblayout_set_bytes",
                                "mtd_ooblayout_set_databytes","mtd_read_oob_std","mtd_write_oob_std",
                                "mtd_read_oob","mtd_write_oob"]
-    functions.update({"mtdconcat.c":["concat_oob_write_region", "concat_write_oob"],
-                      "docg3.c":["docg3_ooblayout_free","calc_block_sector","doc_read_oob",
+    spans = "mtdchar_prepare_chunk(" in src["mtdchar.c"]
+    split_bch = "u8 *buf, u8 *oob, u8 *hwecc" in src["docg3.c"]
+    functions.update({"mtdconcat.c":(["concat_oob_device", "concat_read_oob"] if spans else
+                                     ["concat_oob_write_region"]) + ["concat_write_oob"],
+                      "docg3.c":["docg3_ooblayout_free","calc_block_sector"] +
+                                (["doc_ecc_bch_fix_data"] if split_bch else []) + ["doc_read_oob",
                                  "doc_guess_autoecc","doc_fill_autooob","doc_backup_oob","doc_write_oob"],
                       "onenand.c":["onenand_transfer_auto_oob","onenand_read_oob_nolock",
                                    "onenand_read_ops_nolock","onenand_mlc_read_ops_nolock",
@@ -40,7 +44,9 @@ def main():
                       (HERE/"tests/mtdchar_provider_env.h").read_text(), kernel,
                       (HERE/"tests/mtdchar_providers.c").read_text()))
     check("mtdchar-providers", {"check.c":unit,"mtd-abi.h":src["mtd-abi.h"]}, hashes,
-          cc=opts.cc, expected="durable write, retry, concat and no-progress checks passed",
+          cc=opts.cc, flags=["-DCHECK_MEMBER_SPANS="+str(int(spans)),
+                             "-DCHECK_SPLIT_BCH="+str(int(split_bch))],
+          expected="durable write, retry, concat and no-progress checks passed",
           limits=["Spare bytes tagged by physical page and column, not physical flash.",
                   "OneNAND uses a synthetic free layout, single-page data loads and healthy ready status.",
                   "DiskOnChip hardware I/O, ECC engine, mutex scheduling and user copy are shims."])

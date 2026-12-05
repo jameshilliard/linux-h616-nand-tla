@@ -52,7 +52,8 @@ Init ==
             pd |-> 0, po |-> 0, rd |-> 0, ro |-> 0,
             row |-> 0, col |-> 0, owned |-> {}, seen |-> {},
             mapping |-> TRUE, unique |-> TRUE, progress |-> TRUE,
-            corrected |-> FALSE, bad |-> FALSE, code |-> "ok"]
+            corrected |-> FALSE, bad |-> FALSE,
+            countedClean |-> FALSE, countedBad |-> FALSE, code |-> "ok"]
 
 OobFits == r.oob <= ((r.size \div r.width) - (r.start \div r.width))*r.avail
 Invalid == r.start+r.data > r.size \/ (r.oob > 0 /\ ~OobFits)
@@ -135,10 +136,14 @@ BackendFailure ==
 BackendReturn ==
     /\ UNCHANGED r
     /\ s.pc = "backend" /\ ~BackendMore
-    /\ \E ecc \in IF r.read /\ Faults THEN {"ok", "clean", "bad"} ELSE {"ok"} :
+    /\ \E ecc \in IF r.read /\ Faults THEN {"ok", "clean", "bad"} ELSE {"ok"},
+          counts \in IF r.read /\ Faults THEN {"ok","clean","bad","both"} ELSE {"ok"} :
         s' = [s EXCEPT !.pc = IF r.read THEN "copy-data" ELSE "account",
                         !.code = ecc,
-                        !.corrected = @ \/ ecc = "clean", !.bad = @ \/ ecc = "bad"]
+                        !.countedClean = @ \/ counts \in {"clean","both"},
+                        !.countedBad = @ \/ counts \in {"bad","both"},
+                        !.corrected = @ \/ ecc = "clean" \/ counts \in {"clean","both"},
+                        !.bad = @ \/ ecc = "bad" \/ counts \in {"bad","both"}]
 \* The bare mutations use the historical unconditional retry; the guarded
 \* variants use the candidate's zero-progress and next-address checks.
 ShortSuccess ==
@@ -172,8 +177,11 @@ Finish ==
     /\ s' = [s EXCEPT !.pc = "done",
                       !.owned = IF Mutation = "leak-oob" THEN @ \cap {"oob"} ELSE {},
                       !.code = IF r.read /\ s.code \in {"ok","clean"}
-                               THEN IF s.bad THEN "bad"
-                                    ELSE IF s.corrected THEN "clean" ELSE "ok"
+                               THEN IF (IF Mutation="counters-only" THEN s.countedBad ELSE s.bad)
+                                    THEN "bad"
+                                    ELSE IF (IF Mutation="counters-only"
+                                             THEN s.countedClean ELSE s.corrected)
+                                         THEN "clean" ELSE "ok"
                                ELSE @]
 Done == s.pc = "done" /\ UNCHANGED vars
 Next == Validate \/ AllocateData \/ AllocateOob \/ AllocationFailure \/ Loop \/
