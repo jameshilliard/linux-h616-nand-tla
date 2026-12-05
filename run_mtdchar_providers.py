@@ -69,8 +69,8 @@ def cases():
         "stop-at-data","Complete")
     add("MtdOobConcat","data-driven-member",[concat(3,1,0,0,7,1)],
         "offer-whole-member","Complete")
-    def admission(at,d,o,staged=(0,1)):
-        return dict(at=at,d=d,o=o,staged=set(staged))
+    def admission(at,d,o,staged=(0,1),units=(1,1)):
+        return dict(at=at,d=d,o=o,staged=set(staged),units=units)
     add("MtdOobWriteAdmission","whole-program-units",
         [admission(a,d,o,st) for a,d,o,st in product((0,1,4,7,8,12),(0,1,4,5,8,9,12),
                                                       (0,1,2,3,4,5,6), ((),(0,),(1,),(0,1)))])
@@ -78,6 +78,16 @@ def cases():
         "late-check","NoPartialProgram")
     add("MtdOobWriteAdmission","valid-data-only-tail",[admission(0,8,2)],
         "equal-counts","Result")
+    add("MtdOobWriteAdmission","subpage-admission",
+        [admission(a,d,o,(),u) for a,d,o,u in product(
+            (0,1,2,4,6,7,8,10), (0,1,2,3,4,6,8,9,10,12), (0,1,4),
+            ((1,1),(2,2),(4,4),(1,2),(2,1),(1,4),(4,1)))])
+    add("MtdOobWriteAdmission","misaligned-data-tail",[admission(0,9,2,(),(1,2))],
+        "unchecked-unit","NoPartialProgram")
+    add("MtdOobWriteAdmission","valid-subpage",[admission(2,4,1,(),(2,2))],
+        "force-full-page","Result")
+    add("MtdOobWriteAdmission","spare-only-unaligned",[admission(1,0,2,(),(2,2))],
+        "align-spare","Result")
     for mutation,failure in (("none",None),("copy-before-correction","CorrectOutput")):
         result.append(dict(module="MtdDocg3Bch",name="provider-bch-"+mutation,expected=failure,
                            kind="mutation" if failure else "positive",constants=dict(Mutation=mutation)))

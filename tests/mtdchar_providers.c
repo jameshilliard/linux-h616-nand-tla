@@ -282,6 +282,84 @@ static void check_bch(struct mtd_info m)
 	ecc_row=uncorrectable_row=-1; doc.cascade=NULL;
 }
 #endif
+#if CHECK_SUBPAGE_ALIGNMENT
+static void check_subpage_alignment(void)
+{
+	enum { PAGE = 2048, BLOCK = 64 * PAGE, SPARE = 64 };
+	static u8 data[BLOCK + PAGE], spare[2 * SPARE], pagebuf[PAGE], oobbuf[SPARE];
+	struct mtd_info raw = { .writesize=PAGE, .erasesize=BLOCK, .size=2*BLOCK,
+		.oobsize=SPARE, .oobavail=32, .flags=MTD_WRITEABLE, .ooblayout=&layout,
+		.master.oob_write_per_page=true, ._write_oob=nand_write_oob }, one=raw;
+	struct nand_chip chip = { .mtd=&raw, .data_buf=pagebuf, .oob_poi=oobbuf,
+		.chip_shift=18, .page_shift=11, .pagemask=127, .pagecache.page=127,
+		.ecc={ .write_oob=raw_write_spare, .write_oob_raw=raw_write_spare } };
+	struct onenand_chip ochip = { .command=cmd, .wait=ready, .read_bufferram=buffer,
+		.write_bufferram=put_buffer, .writesize=PAGE, .page_buf=pagebuf, .oob_buf=oobbuf };
+	raw.priv=&chip;
+	one.priv=&ochip;
+	one._write_oob=onenand_write_oob;
+	for (unsigned shift=0; shift<=2; shift+=2) {
+		unsigned unit=PAGE >> shift;
+		raw.subpage_sft=one.subpage_sft=shift;
+		chip.subpagesize=ochip.subpagesize=unit;
+		for (unsigned i=0; i<2; i++) {
+			struct mtd_info *dev=i ? &one : &raw;
+			unsigned *programs=i ? &one_programs : &raw_page_programs;
+			for (unsigned o=0; o<=SPARE; o+=SPARE) {
+				u8 *buf=o ? spare : NULL;
+				struct mtd_oob_ops whole={.mode=MTD_OPS_PLACE_OOB,
+					.len=BLOCK+1, .datbuf=data, .ooblen=o, .oobbuf=buf};
+				unsigned n=*programs;
+				assert(mtd_write_oob(dev,0,&whole)==-EINVAL && *programs==n);
+				/* Same provider and ioctl, with the previous admission policy. */
+				dev->master.oob_write_valid=NULL;
+				assert(write_req(dev,0,data,BLOCK+1,buf,o,MTD_OPS_PLACE_OOB)==-EINVAL);
+				assert(*programs==n+64);
+				n=*programs;
+				dev->master.oob_write_valid=mtd_oob_write_subpage_aligned;
+				unsigned allocations=alloc_calls;
+				assert(write_req(dev,0,data,BLOCK+1,buf,o,MTD_OPS_PLACE_OOB)==-EINVAL);
+				assert(write_req(dev,1,data,unit,buf,o,MTD_OPS_PLACE_OOB)==-EINVAL);
+				assert(*programs==n && alloc_calls==allocations);
+				assert(!write_req(dev,0,data,BLOCK+unit,buf,o,MTD_OPS_PLACE_OOB));
+				assert(*programs==n+65);
+				assert(!write_req(dev,unit,data,unit,buf,o,MTD_OPS_PLACE_OOB));
+				assert(*programs==n+66);
+			}
+			unsigned n=*programs;
+			assert(!write_req(dev,1,NULL,0,spare,SPARE+1,MTD_OPS_PLACE_OOB));
+			assert(*programs==n+2);
+		}
+		/* Exhaust OOB on the first member; the second still checks main data. */
+		for (unsigned i=0; i<2; i++) {
+			struct mtd_info *a=i ? &one : &raw, *b=i ? &raw : &one;
+			struct mtd_concat c={.mtd=*a, .num_subdev=2, .subdev={a,b}};
+			c.mtd.size=a->size+b->size;
+			c.mtd.master.oob_device=concat_oob_device;
+			c.mtd.master.oob_write_valid=NULL;
+			c.mtd._write_oob=concat_write_oob;
+			for (unsigned o=0; o<=SPARE; o+=SPARE) {
+				unsigned rn=raw_page_programs, on=one_programs;
+				u8 *buf=o ? spare : NULL;
+				assert(write_req(&c.mtd,a->size-PAGE,data,PAGE+1,buf,o,
+						 MTD_OPS_PLACE_OOB)==-EINVAL);
+				assert(raw_page_programs==rn && one_programs==on);
+				assert(!write_req(&c.mtd,a->size-PAGE,data,PAGE+unit,buf,o,
+						  MTD_OPS_PLACE_OOB));
+				assert(raw_page_programs==rn+1 && one_programs==on+1);
+			}
+		}
+	}
+	struct mtd_info byte_writable=raw;
+	byte_writable.master.oob_write_valid=NULL;
+	byte_writable._write_oob=raw_program;
+	unsigned prior=raw_programs;
+	assert(!write_req(&byte_writable,1,data,BLOCK+1,NULL,0,MTD_OPS_PLACE_OOB));
+	assert(raw_programs==prior+2);
+	puts("raw NAND and OneNAND: misaligned tail 64 -> 0 page programs; aligned tail 65; "
+	     "spare-only and concat controls passed");
+}
+#endif
 int main(void)
 {
 	struct mtd_info m = { .size=512*128, .writesize=512, .erasesize=512*8,
@@ -292,6 +370,9 @@ int main(void)
 #endif
 		._read_oob=doc_read_oob, ._write_oob=doc_write_oob };
 	struct mtd_info a=m, b=m;
+#if CHECK_SUBPAGE_ALIGNMENT
+	check_subpage_alignment();
+#endif
 #if CHECK_MEMBER_SPANS
 	check_members();
 #endif
@@ -417,11 +498,12 @@ int main(void)
 #endif
 	wr.start=m.size; wr.len=0; wr.ooblen=16; assert(valid_write(&b,&wr));
 	cnt=programs;
+	unsigned raw_before=raw_programs;
 	assert(!write_req(&b,m.size-1024,data,512,source,32,MTD_OPS_RAW));
-	assert(raw_programs==2 && programs==cnt);
+	assert(raw_programs==raw_before+2 && programs==cnt);
 	assert(write_req(&b,m.size-512,data,512,source,32,MTD_OPS_RAW)==-EINVAL);
 	assert(write_req(&b,m.size-512,NULL,0,source,32,MTD_OPS_RAW)==-EINVAL);
-	assert(raw_programs==2 && programs==cnt && doc.oob_write_ofs==-1);
+	assert(raw_programs==raw_before+2 && programs==cnt && doc.oob_write_ofs==-1);
 	assert(!write_req(&b,m.size,NULL,0,source,16,MTD_OPS_RAW));
 	assert(doc.oob_write_ofs==0 && !write_req(&b,m.size,data,512,NULL,0,MTD_OPS_RAW));
 	assert(programs==cnt+1 && !memcmp(last_program,source,16) && doc.oob_write_ofs==-1);

@@ -14,6 +14,7 @@ the medium?
 | Concat members | Sequence of physical page and spare-column pairs, with a different capacity on either side | Programming a prefix of an invalid write or ending a read when only its data buffer is full |
 | Data-driven concat member | Complete requested spare sequence even when a member stops on its last main-data page | Returning success after just one of several requested spare areas |
 | Whole-page writes | Independent byte-by-byte admission on each member before any program or staging operation | A partial final spare area discovered after programming a prefix; rejecting a valid data-only tail |
+| NAND data alignment | Every requested main-data byte belongs to a fully requested writable subpage; an OOB-only request needs none | Programming a prefix before rejecting a partial last subpage, requiring full pages, or restricting OOB-only writes |
 | ECC across calls | Most severe ECC status seen, independent of optional numeric counts | Losing an earlier error on a later clean read |
 | DiskOnChip G3 BCH output | Destination and bit number in the returned data or selected OOB layout | Copying spare bytes before correcting them |
 | DiskOnChip G3 multi-page ECC | Maximum corrected bits on one page, with errors taking precedence | Losing an earlier correction when the last page is clean |
@@ -30,13 +31,22 @@ They also submit a partial final spare area across a buffer or device boundary
 and count calls to the DiskOnChip page-program stub. These are RAM fixtures,
 not measurements of either chip.
 
+For raw NAND and OneNAND, the fixture runs the actual ioctl and driver write
+loops with a page-program recorder. With 2 KiB pages and a 128 KiB eraseblock,
+an extra data byte must be rejected before the first program. Turning off
+the admission callback gives 64 programs before the error; an aligned
+512-byte tail succeeds with 65. The checks include data with and without OOB,
+full-page-only devices, OOB-only writes at unaligned data addresses, and a
+request ending on the second member of a concat in either driver order.
+
 With a matching kernel checkout, run:
 
 ```sh
-python3 check_mtdchar_providers.py --kernel /path/to/linux
+python3 check_mtdchar_providers.py --kernel /path/to/linux --require-subpage-alignment
 python3 run_mtdchar.py --candidate-source /path/to/linux/drivers/mtd/mtdchar.c
 ```
 
+Omit `--require-subpage-alignment` only when checking an earlier draft.
 The first command runs the candidate's real ioctl, OOB layout, partition
 translation, concatenation and driver functions with tagged RAM pages. It
 also checks failed programming and retry, both OneNAND read implementations,

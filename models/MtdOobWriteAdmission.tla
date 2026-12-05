@@ -12,8 +12,16 @@ D(p) == Cardinality({b \in r.at..(r.at+r.d-1) : b \div 4=p})
 O(p) == Cardinality({b \in 0..(r.o-1) : r.at \div 4 + b \div 2=p})
 Touched(p) == D(p)+O(p)>0
 Explicit == r.d=0 /\ r.o=2 /\ r.at%4=0
-PageOK(p) == p \div 2 \notin r.staged \/ ~Touched(p) \/
-             (D(p) \in {0,4} /\ O(p) \in {0,2} /\ (D(p)>0 \/ Explicit))
+\* Independent oracle: every main-data byte's entire program unit must
+\* belong to the request. A unit of one imposes no alignment restriction.
+DataBytes == r.at..(r.at+r.d-1)
+UnitsWhole(p) ==
+    LET u == r.units[p \div 2 + 1]
+    IN \A b \in (p*4..(p*4+3)) \cap DataBytes :
+           ((b \div u)*u..((b \div u)*u+u-1)) \subseteq DataBytes
+PageOK(p) == UnitsWhole(p) /\
+             (p \div 2 \notin r.staged \/ ~Touched(p) \/
+              (D(p) \in {0,4} /\ O(p) \in {0,2} /\ (D(p)>0 \/ Explicit)))
 Fits == r.at+r.d<=16 /\ r.o<=(4-r.at \div 4)*2
 Valid == Fits /\ \A p \in Pages: PageOK(p)
 MemberOK(i) ==
@@ -24,11 +32,14 @@ MemberOK(i) ==
         o == Min(oStart+r.o,(i+1)*4)-oAt
         nd == IF d>0 THEN d ELSE 0
         no == IF o>0 THEN o ELSE 0
-    IN i \notin r.staged \/ (nd=0 /\ no=0) \/
-       (at%4=0 /\ nd%4=0 /\ no%2=0 /\
-        (IF nd=0 THEN r.d=0 /\ no=r.o /\ no=2
-         ELSE IF Mutation="equal-counts" /\ no>0 THEN no \div 2=nd \div 4
-         ELSE no \div 2<=nd \div 4))
+        u == IF Mutation="force-full-page" /\ r.units[i+1]>1 THEN 4 ELSE r.units[i+1]
+    IN /\ (Mutation="unchecked-unit" \/
+           (nd=0 /\ ~(Mutation="align-spare" /\ no>0)) \/ (at%u=0 /\ nd%u=0))
+       /\ (i \notin r.staged \/ (nd=0 /\ no=0) \/
+           (at%4=0 /\ nd%4=0 /\ no%2=0 /\
+            (IF nd=0 THEN r.d=0 /\ no=r.o /\ no=2
+             ELSE IF Mutation="equal-counts" /\ no>0 THEN no \div 2=nd \div 4
+             ELSE no \div 2<=nd \div 4)))
 Init == /\ r \in {Requests[i]: i \in DOMAIN Requests}
         /\ s=[pc |-> "check", p |-> 0, submitted |-> {}]
 Admit == /\ s.pc="check" /\ UNCHANGED r

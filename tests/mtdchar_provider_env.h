@@ -102,14 +102,15 @@ struct onenand_chip {
 #define ONENAND_IS_2PLANE(chip) (false)
 #define ONENAND_IS_CACHE_PROGRAM(chip) (false)
 #define ONENAND_SET_BUFFERRAM1(chip) ((void)0)
-#define NOTALIGNED(x) (((x) & (this->subpagesize - 1)) != 0)
 #define onenand_invalidate_bufferram(m,from,len) ((void)0)
 #define onenand_verify_oob(m,buf,to) 0
 #define onenand_verify(m,buf,to,len) 0
+#define onenand_get_device(m,state) ((void)0)
+#define onenand_release_device(m) ((void)0)
 #define onenand_block(chip,addr) ((int)((addr)/4096))
 #define FL_WRITING 1
-static const u8 ffchars[16] = { [0 ... 15] = 0xff };
-static u8 one_spare[16], one_programmed[16];
+static const u8 ffchars[64] = { [0 ... 63] = 0xff };
+static u8 one_spare[64], one_programmed[64];
 static unsigned one_page, one_programs;
 #define ONENAND_IS_4KB_PAGE(chip) (false)
 #define ONENAND_IS_DDP(chip) (false)
@@ -141,7 +142,10 @@ static int ready(struct mtd_info *m, int state) { return 0; }
 static int put_buffer(struct mtd_info *m, int area, const u8 *src, int at, size_t n)
 {
 	assert(!at && n == (area==ONENAND_SPARERAM ? m->oobsize : m->writesize));
-	if (area == ONENAND_SPARERAM) memcpy(one_spare, src, sizeof(one_spare));
+	if (area == ONENAND_SPARERAM) {
+		assert(n <= sizeof(one_spare));
+		memcpy(one_spare, src, n);
+	}
 	return 0;
 }
 static int buffer(struct mtd_info *m, int area, u8 *dst, int at, size_t n)

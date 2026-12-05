@@ -55,6 +55,7 @@ enum mtd_oob_write_mode { MTD_OOB_WRITE_NATIVE, MTD_OOB_WRITE_PER_PAGE, MTD_OOB_
 struct mtd_info {
 	u64 size;
 	u32 writesize, erasesize, oobsize, oobavail;
+	unsigned int subpage_sft;
 	struct {
 		bool oob_write_per_page;
 		bool (*oob_write_valid)(struct mtd_info *, u64, struct mtd_oob_ops *, bool);
@@ -86,6 +87,7 @@ static u64 div_u64(u64 n, u32 d) { return n / d; }
 static u32 mtd_div_by_ws(u64 n, struct mtd_info *mtd) { return n / mtd->writesize; }
 static u32 mtd_mod_by_ws(u64 n, struct mtd_info *mtd) { return n % mtd->writesize; }
 #define DIV_ROUND_UP_ULL(n, d) (((uint64_t)(n) + (d) - 1) / (d))
+#define IS_ALIGNED(x, a) (((x) & ((typeof(x))(a) - 1)) == 0)
 static u32 mtd_oobavail(struct mtd_info *mtd, struct mtd_oob_ops *ops)
 {
 	return ops->mode == MTD_OPS_AUTO_OOB ? mtd->oobavail : mtd->oobsize;
