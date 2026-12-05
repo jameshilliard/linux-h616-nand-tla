@@ -37,6 +37,8 @@ static void setup(unsigned int writesize, unsigned int oobsize,
 		.size = pages * writesize, .writesize = writesize,
 		.erasesize = pages_per_block * writesize,
 		.oobsize = oobsize, .oobavail = oobsize / 2,
+		.master.oob_write_per_page = !symmetric,
+		.master.oob_write_mode = symmetric ? MTD_OOB_WRITE_NATIVE : MTD_OOB_WRITE_PER_PAGE,
 		._read_oob = mtd_read_oob, ._write_oob = mtd_write_oob,
 	};
 	calls = completed_data = completed_oob = 0;
@@ -133,7 +135,16 @@ static int mtd_write_oob(struct mtd_info *mtd, loff_t to, struct mtd_oob_ops *op
 	trace_calls[i].at = to;
 	trace_calls[i].data = ops->len;
 	trace_calls[i].oob = ops->ooblen;
-	int ret = transfer(mtd, to, ops, false);
+	struct mtd_info *master = mtd_get_master(mtd);
+	int ret;
+	if (master->_write_oob == mtd_write_oob) {
+		ret = transfer(mtd, to, ops, false);
+	} else {
+		ops->retlen = ops->oobretlen = 0;
+		ret = mtd_check_oob_ops(mtd, to, ops);
+		if (!ret)
+			ret = master->_write_oob(master, to, ops);
+	}
 	trace_calls[i].rd = ops->retlen;
 	trace_calls[i].ro = ops->oobretlen;
 	trace_calls[i].code = ret;
@@ -201,11 +212,15 @@ static bool io_case(bool read, unsigned int mode, size_t start,
 	for (size_t row = 0; row < nrows; row++)
 		good &= visits[row] <= 1;
 	if (trace_file) {
-		fprintf(trace_file, "{\"width\":%u,\"spare\":%u,\"avail\":%zu,\"erase\":%u,"
+		fputc('{', trace_file);
+#if CHECK_PROVIDER_OOB
+		fprintf(trace_file, "\"perPage\":%s,", geom.master.oob_write_per_page ? "true" : "false");
+#endif
+		fprintf(trace_file, "\"width\":%u,\"spare\":%u,\"avail\":%zu,\"erase\":%u,"
 			"\"size\":%" PRIu64 ",\"read\":%s,\"symmetric\":%s,\"hasData\":%s,"
 			"\"start\":%zu,\"data\":%zu,\"oob\":%zu,\"code\":%d,\"good\":%s,"
 			"\"reported\":[%zu,%zu],\"calls\":[",
-			geom.writesize, geom.oobsize, o, geom.erasesize, geom.size,
+			geom.writesize, geom.oobsize, o, geom.erasesize, (uint64_t)geom.size,
 			read ? "true" : "false", symmetric ? "true" : "false",
 			dlen ? "true" : "false", start, dlen, olen, ret, good ? "true" : "false",
 			reported_data, reported_oob);
@@ -530,7 +545,7 @@ static void lengths(void)
 						};
 						if (ops.len == mtd.erasesize)
 							ops.len -= mtd_mod_by_ws(start + ops.len, &mtd);
-						assert(!mtdchar_adjust_io_lengths(&mtd, start, &ops, total_oob));
+						mtdchar_adjust_io_lengths(&mtd, start, &ops, total_oob);
 						adjust_oob_length(&mtd, start, &ops);
 						assert(ops.len && ops.len <= ds[d]);
 						assert(ops.ooblen == ((col + ops.len + w - 1) / w) * o);

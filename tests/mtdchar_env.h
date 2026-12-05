@@ -17,7 +17,7 @@
 #include "mtd-abi.h"
 
 typedef uint32_t u32;
-typedef uint64_t u64;
+typedef __u64 u64;
 #define noinline_for_stack
 #define GFP_KERNEL 0
 #define min_t(type, a, b) ((type)(a) < (type)(b) ? (type)(a) : (type)(b))
@@ -50,9 +50,20 @@ struct mtd_oob_ops {
 	uint8_t *datbuf, *oobbuf;
 	struct mtd_req_stats *stats;
 };
+enum mtd_oob_write_mode { MTD_OOB_WRITE_NATIVE, MTD_OOB_WRITE_PER_PAGE, MTD_OOB_WRITE_STAGED };
 struct mtd_info {
 	u64 size;
 	u32 writesize, erasesize, oobsize, oobavail;
+	struct {
+		bool oob_write_per_page; /* earlier source revisions */
+		enum mtd_oob_write_mode oob_write_mode;
+		enum mtd_oob_write_mode (*oob_write_region)(struct mtd_info *, u64, u64 *);
+	} master;
+	union { struct mtd_info *fixture_master, *parent; };
+	struct { u64 offset; } part;
+	void *priv;
+	const struct mtd_ooblayout_ops *ooblayout;
+	int (*_write)(struct mtd_info *, loff_t, size_t, size_t *, const unsigned char *);
 	int (*_read_oob)(struct mtd_info *, loff_t, struct mtd_oob_ops *);
 	int (*_read)(struct mtd_info *, loff_t, size_t, size_t *, unsigned char *);
 	int (*_write_oob)(struct mtd_info *, loff_t, struct mtd_oob_ops *);
@@ -61,7 +72,13 @@ struct mtd_info {
 };
 struct mtd_file_info { unsigned int mode; };
 struct file { void *private_data; };
-static struct mtd_info *mtd_get_master(struct mtd_info *mtd) { return mtd; }
+static struct mtd_info *mtd_get_master(struct mtd_info *mtd)
+{
+	while (mtd->parent)
+		mtd = mtd->parent;
+	return mtd;
+}
+static u64 div_u64(u64 n, u32 d) { return n / d; }
 static u32 mtd_div_by_ws(u64 n, struct mtd_info *mtd) { return n / mtd->writesize; }
 static u32 mtd_mod_by_ws(u64 n, struct mtd_info *mtd) { return n % mtd->writesize; }
 #define DIV_ROUND_UP_ULL(n, d) (((uint64_t)(n) + (d) - 1) / (d))
@@ -70,6 +87,7 @@ static u32 mtd_oobavail(struct mtd_info *mtd, struct mtd_oob_ops *ops)
 	return ops->mode == MTD_OPS_AUTO_OOB ? mtd->oobavail : mtd->oobsize;
 }
 static bool mtd_is_bitflip(int ret) { return ret == -EUCLEAN; }
+static bool mtd_is_eccerr(int ret) { return ret == -EBADMSG; }
 static bool mtd_is_bitflip_or_eccerr(int ret) { return ret == -EUCLEAN || ret == -EBADMSG; }
 static int mtd_read_oob(struct mtd_info *, loff_t, struct mtd_oob_ops *);
 static int mtd_write_oob(struct mtd_info *, loff_t, struct mtd_oob_ops *);

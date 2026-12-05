@@ -10,7 +10,7 @@ TLC = dict(tlc_version="1.7.4", tlc_build="2024-08-08",
            tlc_url="https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar",
            tlc_cache_file="tla2tools-1.7.4.jar", tlc_json_traces=False)
 
-MODEL = dict(invariants=["BufferBounds", "ByteIdentity", "ExactlyOnce", "Progress",
+MODEL = dict(invariants=["Admission", "BufferBounds", "ByteIdentity", "ExactlyOnce", "Progress",
                          "OwnedDuringIO", "ReturnedClean", "Complete", "EccPriority"],
              actions=["Validate", "AllocateData", "AllocateOob", "AllocationFailure",
                       "Loop", "Prepare", "CopyData", "CopyOob", "CopyFailure",
@@ -23,7 +23,8 @@ def request(w=4, o=3, pages=2, start=4, data=20, spare=15,
     return dict(width=w, spare=o, avail=o if avail is None else avail,
                 erase=pages*w, start=start, data=data, oob=spare,
                 size=12*w if size is None else size, read=read,
-                symmetric=symmetric, hasData=data > 0 if has_data is None else has_data)
+                symmetric=symmetric, perPage=not symmetric,
+                hasData=data > 0 if has_data is None else has_data)
 
 
 def cases():
@@ -63,6 +64,7 @@ def cases():
                                              (False, True), (False, True))])
     # Individual reversions must produce a named invariant counterexample.
     controls = [
+        ("skip-admission", request(start=4, size=12, data=4, spare=7), "Admission"),
         ("small-oob-buffer", request(w=2,o=5,pages=1,data=8,spare=20), "Progress"),
         ("split-oob-page", request(w=4,o=3,data=0,spare=18), "ByteIdentity"),
         ("uncoupled-data", request(w=2,o=3,data=10,spare=15), "ByteIdentity"),
@@ -77,4 +79,7 @@ def cases():
     add("assumption-zero-success", [request()], "zero-success", "Progress", kind="assumption")
     add("assumption-short-oob", [request(data=0,spare=18)], "short-success",
         "ByteIdentity", kind="assumption")
+    for fault in ("guard-zero", "guard-short"):
+        add(fault, [request(data=d, spare=18, read=reading)
+                    for d,reading in product((0,12), (False,True))], fault)
     return result

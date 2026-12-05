@@ -40,7 +40,8 @@ Plan(a,d,o) ==
         limit == ~r.read \/ ((CompleteOob \/ d2 < d) /\ Mutation # "uncoupled-read-oob")
         o2 == IF limit /\ d2 > 0 /\ o1 > 0
               THEN Min(o1,Cover(a,d2,r.width)*r.avail) ELSE o1
-        o3 == IF CompleteOob /\ ~r.read /\ d2 = 0
+        perPage == IF "perPage" \in DOMAIN r THEN r.perPage ELSE TRUE
+        o3 == IF CompleteOob /\ ~r.read /\ d2 = 0 /\ perPage
               THEN Min(o2,r.avail) ELSE o2
     IN [data |-> d2, oob |-> o3]
 
@@ -53,12 +54,15 @@ Init ==
             mapping |-> TRUE, unique |-> TRUE, progress |-> TRUE,
             corrected |-> FALSE, bad |-> FALSE, code |-> "ok"]
 
+OobFits == r.oob <= ((r.size \div r.width) - (r.start \div r.width))*r.avail
+Invalid == r.start+r.data > r.size \/ (r.oob > 0 /\ ~OobFits)
+
 Validate ==
     /\ UNCHANGED r
     /\ s.pc = "validate"
-    /\ s' = [s EXCEPT !.pc = IF r.start+r.data > r.size
+    /\ s' = [s EXCEPT !.pc = IF Invalid /\ Mutation # "skip-admission"
                             THEN "finish" ELSE "alloc-data",
-                      !.code = IF r.start+r.data > r.size
+                      !.code = IF Invalid /\ Mutation # "skip-admission"
                                THEN "invalid" ELSE "ok"]
 AllocateData ==
     /\ UNCHANGED r
@@ -135,22 +139,33 @@ BackendReturn ==
         s' = [s EXCEPT !.pc = IF r.read THEN "copy-data" ELSE "account",
                         !.code = ecc,
                         !.corrected = @ \/ ecc = "clean", !.bad = @ \/ ecc = "bad"]
-\* These are deliberately weakened backend contracts, not claimed behavior
-\* of a specific driver: the ioctl cannot safely resume arbitrary short I/O.
+\* The bare mutations use the historical unconditional retry; the guarded
+\* variants use the candidate's zero-progress and next-address checks.
 ShortSuccess ==
     /\ UNCHANGED r
-    /\ Mutation \in {"zero-success", "short-success"}
+    /\ Mutation \in {"zero-success", "short-success", "guard-zero", "guard-short"}
     /\ s.pc = "backend" /\ BackendMore
     /\ s.rd+s.ro = 0
-    /\ s' = [s EXCEPT !.pc = IF r.read THEN "copy-data" ELSE "account",
-                      !.ro = IF Mutation = "short-success" THEN Min(s.po,1) ELSE 0]
+    /\ LET zero == Mutation="guard-zero" \/ (Mutation="guard-short" /\ s.po=0)
+       IN s' = [s EXCEPT !.pc = IF zero THEN "finish"
+                              ELSE IF r.read THEN "copy-data" ELSE "account",
+                      !.code = IF zero THEN "io" ELSE @,
+                      !.ro = IF Mutation \in {"short-success","guard-short"}
+                             THEN Min(s.po,1) ELSE 0]
+CanResume ==
+    LET next == NextOffset(s.at,s.rd,s.ro)
+    IN /\ (s.rd=s.dleft \/ next=s.at+s.rd)
+       /\ (s.ro=s.oleft \/ (s.ro % r.avail=0 /\
+            next \div r.width - (s.at \div r.width) = s.ro \div r.avail))
 Account ==
     /\ UNCHANGED r
     /\ s.pc = "account"
     /\ s' = [s EXCEPT !.at = NextOffset(s.at,s.rd,s.ro),
                       !.dleft = @-s.rd, !.oleft = @-s.ro,
                       !.dd = @+s.rd, !.od = @+s.ro,
-                      !.progress = @ /\ s.rd+s.ro > 0, !.pc = "loop"]
+                      !.progress = @ /\ s.rd+s.ro > 0,
+                      !.pc = IF Mutation="guard-short" /\ ~CanResume THEN "finish" ELSE "loop",
+                      !.code = IF Mutation="guard-short" /\ ~CanResume THEN "io" ELSE @]
 Finish ==
     /\ UNCHANGED r
     /\ s.pc = "finish"
@@ -184,5 +199,6 @@ Complete == (s.pc = "done" /\ s.code \in {"ok","clean","bad"} /\
 EccPriority == (s.pc = "done" /\ s.code \in {"ok","clean","bad"}) =>
               (s.bad => s.code = "bad") /\
               (~s.bad /\ s.corrected => s.code = "clean")
+Admission == Invalid => s.pc \in {"validate", "finish", "done"} /\ s.dd = 0 /\ s.od = 0
 Terminates == <> (s.pc = "done")
 =============================================================================

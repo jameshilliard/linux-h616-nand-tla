@@ -31,7 +31,11 @@ class MtdCharInputs(unittest.TestCase):
                 self.assertLessEqual(r["avail"], r["spare"])
                 self.assertGreaterEqual(r["avail"], 0)
                 self.assertTrue(r["hasData"] or not r["data"])
-        self.assertEqual(sum(c["kind"] == "mutation" for c in rows), 7)
+        self.assertEqual({c["constants"]["Mutation"] for c in rows if c["kind"] == "mutation"},
+                         {"skip-admission", "small-oob-buffer", "split-oob-page", "uncoupled-data",
+                          "uncoupled-read-oob", "unaligned-data-chunk", "no-oob-advance", "leak-oob"})
+        self.assertTrue({"guard-zero","guard-short"} <=
+                        {c["constants"]["Mutation"] for c in rows if c["kind"] == "positive"})
         self.assertEqual(sum(c["kind"] == "assumption" for c in rows), 2)
 
     def test_source_pins(self):

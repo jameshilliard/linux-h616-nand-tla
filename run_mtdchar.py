@@ -19,7 +19,8 @@ from mtdchar_cases import TLC
 import run as tlc
 
 REFERENCE = HERE / "reference/mtdchar-chunks"
-FUNCTIONS = ["adjust_oob_length", "mtdchar_adjust_io_lengths", "mtdchar_next_offset",
+FUNCTIONS = ["mtdchar_req_valid", "mtdchar_data_pages", "adjust_oob_length", "mtdchar_adjust_io_lengths",
+             "mtdchar_next_offset", "mtdchar_oob_tail_valid", "mtdchar_oob_write_len",
              "mtdchar_write_ioctl", "mtdchar_read_ioctl"]
 MODEL = dict(invariants=["SourcePlan", "SourceBytes", "SourceBounds", "SourceOnce",
                          "SourceReturn", "SourceComplete"], actions=["Next"],
@@ -55,10 +56,23 @@ def v2_candidate(v1):
         return source.read_text()
 
 
-def source_checks(source, core, abi, *, baseline=False, tail_control=False, cc="gcc"):
+def source_functions(source, core, headers=None):
+    extra = {}
+    if "mtd_oob_page_offset(" in source or "mtd_oob_page_offset(" in core:
+        if not headers:
+            raise ValueError("the backing-page planner needs the matching kernel headers")
+        extra = {"mtd.h": ["mtd_get_master_ofs"] +
+                 (["mtd_oob_write_region"] if "mtd_oob_write_region(" in source else []),
+                 "mtdcore.h": ["mtd_oob_page_offset"]}
     names = [n for n in FUNCTIONS if n + "(" in source]
-    src = {"mtdchar.c": source, "mtdcore.c": core}
-    funcs = {"mtdchar.c": names, "mtdcore.c": ["mtd_check_oob_ops"]}
+    core_names = [n for n in ("mtd_oob_range_valid", "mtd_check_oob_ops") if n + "(" in core]
+    return {**extra, "mtdcore.c": core_names, "mtdchar.c": names}
+
+
+def source_checks(source, core, abi, *, baseline=False, tail_control=False, cc="gcc",
+                  coverage=True, headers=None):
+    src = {"mtdchar.c": source, "mtdcore.c": core, **(headers or {})}
+    funcs = source_functions(source, core, headers)
     kernel, _, hashes = bodies(src, funcs)
     env = (HERE / "tests/mtdchar_env.h").read_text()
     tests = (HERE / "tests/mtdchar_chunks.c").read_text()
@@ -70,10 +84,12 @@ def source_checks(source, core, abi, *, baseline=False, tail_control=False, cc="
                       "baseline" if baseline else "fixed", "calls.jsonl"],
                 flags=["-DCHECK_FIXED=" + str(int(not baseline)),
                        "-DCHECK_TAIL_CONTROL=" + str(int(tail_control)),
+                       "-DCHECK_PROVIDER_OOB=" + str(int("master.oob_write_per_page" in source or
+                                                         "mtdchar_oob_write_len(" in source)),
                        "-DCHECK_OOB_TAILS=" + str(int("mtdchar_next_offset(" in source))],
                 expected="MTDCHAR V1 TAIL CONTROL CHECKS PASSED" if tail_control else
                          "MTDCHAR CHUNK CHECKS PASSED", artifacts=["calls.jsonl"],
-                coverage=(src, funcs),
+                coverage=(src, funcs) if coverage else None,
                 require_all_called=not tail_control,
                 limits=["Extracted ioctl/helper bodies; allocator and usercopy are hosted shims",
                         "Page backends model raw-NAND data-driven and SPI-NAND symmetric iteration",
@@ -160,7 +176,14 @@ def main():
                   tail_control=True, cc=args.cc)
     old_out, old = source_checks(src["baseline.c"], src["mtdcore.c"], src["mtd-abi.h"],
                                  baseline=True, cc=args.cc)
-    new_out, new = source_checks(candidate, src["mtdcore.c"], src["mtd-abi.h"], cc=args.cc)
+    core = (args.candidate_source.with_name("mtdcore.c").read_text()
+            if args.candidate_source and "mtd_oob_range_valid(" in candidate else src["mtdcore.c"])
+    headers = None
+    if args.candidate_source and "mtd_oob_page_offset(" in candidate:
+        path = args.candidate_source
+        headers = {"mtdcore.h": path.with_name("mtdcore.h").read_text(),
+                   "mtd.h": (path.parents[2] / "include/linux/mtd/mtd.h").read_text()}
+    new_out, new = source_checks(candidate, core, src["mtd-abi.h"], cc=args.cc, headers=headers)
     if args.source_only:
         return 0
     opts = ["--timeout", str(args.timeout)] + (["--download"] if args.download else [])
