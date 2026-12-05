@@ -14,7 +14,9 @@ modules = {READ: dict(invariants=["ByteIdentity", "NoOvercount", "ReturnedStart"
            "MtdOobConcat": dict(invariants=["Admission","Complete"], actions=["Admit","Transfer"]),
            "MtdOobWriteAdmission": dict(invariants=["NoPartialProgram","Result"], actions=["Admit","Page"]),
            "MtdDocg3Bch": dict(invariants=["CorrectOutput"], actions=["Route"]),
-           "MtdDocg3ReadEcc": dict(invariants=["Result"], actions=["Page"])}
+           "MtdDocg3ReadEcc": dict(invariants=["Result"], actions=["Page"]),
+           "MtdOneNandSpareAccess": dict(invariants=["WordWindow", "EmptySpare", "Complete"],
+                                        actions=["Page"])}
 
 
 def read(outer=0, inner=0, at=0, off=0, count=17, auto=False, one=True, data=0):
@@ -46,6 +48,20 @@ def cases():
     add(READ, "docg3-ecc-lanes", [read(one=False,auto=True,count=8)],
         "physical-auto", "ByteIdentity")
     add(READ, "onenand-column", [read(inner=1,count=4)], "data-as-oob", "ByteIdentity")
+    def spare(write, auto, ptr, off, count):
+        return dict(write=write, auto=auto, ptr=ptr, off=off, count=count)
+    rows = [spare(w,a,p,o,0) for w,a,p in product((False,True), repeat=3) for o in (0,1,19)]
+    for w,a in product((False,True), repeat=2):
+        capacity = 4 if a else 8
+        rows.extend(spare(w,a,True,o,n) for o in range(capacity)
+                    for n in range(1,2*capacity-o+1))
+    add("MtdOneNandSpareAccess","onenand-spare-bus",rows)
+    add("MtdOneNandSpareAccess","onenand-spare-odd",[spare(False,False,True,7,1)],
+        "direct-partial","WordWindow")
+    add("MtdOneNandSpareAccess","onenand-spare-empty",[spare(True,False,True,19,0)],
+        "pointer-only","EmptySpare")
+    add("MtdOneNandSpareAccess","onenand-spare-exhausted",[spare(False,True,True,3,1)],
+        "pointer-only","EmptySpare")
     small = [op(at,d,o,10) for at in (0,1) for d,o in product(range(3),repeat=2) if d or o]
     rows = [dict(staged=set(staged), ops=(first, dict(second,tag=20)))
             for staged in ((),(0,1,2,3),(1,),(2,3))

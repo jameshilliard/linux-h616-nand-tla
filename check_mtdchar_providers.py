@@ -41,12 +41,14 @@ def main():
     functions.update({"mtdconcat.c":(["concat_oob_device", "concat_read_oob"] if spans else
                                      ["concat_oob_write_region"]) + ["concat_write_oob"],
                       "docg3.c":["docg3_ooblayout_free","calc_block_sector"] +
+                                (["doc_oob_mode_valid"] if "doc_oob_mode_valid(" in src["docg3.c"] else []) +
                                 (["doc_ecc_bch_fix_data"] if split_bch else []) + ["doc_read_oob"] +
                                 (["doc_guess_autoecc"] if "doc_guess_autoecc(" in src["docg3.c"] else []) +
                                 ["doc_fill_autooob"] +
                                 (["doc_oob_write_valid"] if write_valid else []) +
                                 ["doc_backup_oob","doc_write_oob"],
-                      "onenand.c":["onenand_transfer_auto_oob","onenand_read_oob_nolock",
+                      "onenand.c":[("onenand_transfer_oob" if "onenand_transfer_oob(" in src["onenand.c"]
+                                    else "onenand_transfer_auto_oob"), "onenand_read_oob_nolock",
                                    "onenand_read_ops_nolock","onenand_mlc_read_ops_nolock",
                                    "onenand_fill_auto_oob","onenand_write_ops_nolock",
                                    "onenand_write_oob_nolock","onenand_default_block_markbad"]})

@@ -8,6 +8,7 @@ the medium?
 | Check | Oracle | Error caught by a control |
 | --- | --- | --- |
 | Partition and OneNAND reads | Page and physical byte on each request, with separate data and OOB offsets | Using the partition offset or data column as the OOB origin; reading a whole final page instead of the requested remainder |
+| OneNAND spare RAM | Word-aligned accesses inside one physical bank; a data-only page has no client spare bytes | Reading a word at the last odd column, consulting an empty OOB request, or continuing after its bytes run out |
 | DiskOnChip G3 AUTO reads | Physical bytes 0–6 and 15, in order | Returning ECC bytes instead of the last free byte |
 | Staged and programmed writes | Medium contents and pending slot after each call | Programming the first page of a rejected mixed write, overriding explicit OOB, or reusing an already-consumed slot |
 | Short transfers | Both remaining streams must be representable at the next address | Retrying without progress or skipping part of a spare area |
@@ -25,6 +26,14 @@ The write model explores pairs of requests on four pages with homogeneous
 and mixed write policies. The read model varies nested partition offsets,
 the initial data and spare columns, layout and final-page length. Controls
 must violate their named invariant; a tool failure is not a counterexample.
+
+Run `python3 check_onenand_spare.py --kernel /path/to/linux` on the standalone
+OneNAND fixes. The fixture runs the normal and synchronous BufferRAM readers
+on tagged RAM, checks every nonempty range in the 32-, 64-, 128-byte and
+Flex layouts, and verifies that data-only writes still program erased spare
+bytes. It also checks the internal full-spare destination used by Flex and
+a two-page data request whose spare bytes run out on page one. The commands,
+bank selection and ready status are simulated; this is not a hardware test.
 
 The source checks compose the OneNAND read functions with real concat dispatch.
 They also submit a partial final spare area across a buffer or device boundary

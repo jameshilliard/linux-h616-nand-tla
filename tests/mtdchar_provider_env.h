@@ -84,6 +84,11 @@ struct bbm_info { u8 *bbt; };
 struct onenand_chip {
 	u8 *oob_buf, *base, *page_buf;
 	int writesize, chipsize, badblockpos, subpagesize, ongoing;
+#ifdef CHECK_ONENAND_SPARE
+	int bufferram_index;
+	unsigned short (*read_word)(void *);
+	void (*mmcontrol)(struct mtd_info *, int);
+#endif
 	struct bbm_info *bbm;
 	int (*command)(struct mtd_info *, int, loff_t, size_t);
 	int (*wait)(struct mtd_info *, int);
@@ -91,8 +96,14 @@ struct onenand_chip {
 	int (*write_bufferram)(struct mtd_info *, int, const u8 *, int, size_t);
 	void (*write_word)(unsigned int, void *);
 };
+#ifdef CHECK_ONENAND_SPARE
+#define __iomem
+#define ONENAND_SPARERAM 8192
+#define ONENAND_DATARAM 0
+#else
 #define ONENAND_SPARERAM 1
 #define ONENAND_DATARAM 2
+#endif
 #define ONENAND_CMD_READ 3
 #define ONENAND_CMD_READOOB 4
 #define ONENAND_CMD_BUFFERRAM 5
@@ -109,7 +120,9 @@ struct onenand_chip {
 #define onenand_release_device(m) ((void)0)
 #define onenand_block(chip,addr) ((int)((addr)/4096))
 #define FL_WRITING 1
+#ifndef CHECK_ONENAND_SPARE
 static const u8 ffchars[64] = { [0 ... 63] = 0xff };
+#endif
 static u8 one_spare[64], one_programmed[64];
 static unsigned one_page, one_programs;
 #define ONENAND_IS_4KB_PAGE(chip) (false)
