@@ -12,6 +12,8 @@ the medium?
 | Staged and programmed writes | Medium contents and pending slot after each call | Programming the first page of a rejected mixed write, overriding explicit OOB, or reusing an already-consumed slot |
 | Short transfers | Both remaining streams must be representable at the next address | Retrying without progress or skipping part of a spare area |
 | Concat members | Sequence of physical page and spare-column pairs, with a different capacity on either side | Programming a prefix of an invalid write or ending a read when only its data buffer is full |
+| Data-driven concat member | Complete requested spare sequence even when a member stops on its last main-data page | Returning success after just one of several requested spare areas |
+| Whole-page writes | Independent byte-by-byte admission on each member before any program or staging operation | A partial final spare area discovered after programming a prefix; rejecting a valid data-only tail |
 | ECC across calls | Most severe ECC status seen, independent of optional numeric counts | Losing an earlier error on a later clean read |
 | DiskOnChip G3 BCH output | Destination and bit number in the returned data or selected OOB layout | Copying spare bytes before correcting them |
 | DiskOnChip G3 multi-page ECC | Maximum corrected bits on one page, with errors taking precedence | Losing an earlier correction when the last page is clean |
@@ -22,6 +24,11 @@ The write model explores pairs of requests on four pages with homogeneous
 and mixed write policies. The read model varies nested partition offsets,
 the initial data and spare columns, layout and final-page length. Controls
 must violate their named invariant; a tool failure is not a counterexample.
+
+The source checks compose the OneNAND read functions with real concat dispatch.
+They also submit a partial final spare area across a buffer or device boundary
+and count calls to the DiskOnChip page-program stub. These are RAM fixtures,
+not measurements of either chip.
 
 With a matching kernel checkout, run:
 

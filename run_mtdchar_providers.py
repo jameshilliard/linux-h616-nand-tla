@@ -12,6 +12,7 @@ modules = {READ: dict(invariants=["ByteIdentity", "NoOvercount", "ReturnedStart"
            WRITE: dict(invariants=["NoPartialProgram", "SlotOwnership", "ReportedStatus"],
                        actions=["Enter", "IO", "Finish"]),
            "MtdOobConcat": dict(invariants=["Admission","Complete"], actions=["Admit","Transfer"]),
+           "MtdOobWriteAdmission": dict(invariants=["NoPartialProgram","Result"], actions=["Admit","Page"]),
            "MtdDocg3Bch": dict(invariants=["CorrectOutput"], actions=["Route"]),
            "MtdDocg3ReadEcc": dict(invariants=["Result"], actions=["Page"])}
 
@@ -61,11 +62,22 @@ def cases():
         return dict(first=a,second=b,page=p,off=o,oob=n,data=d)
     add("MtdOobConcat","member-walk",
         [concat(a,b,p,o,n,d) for a,b,p,o,n,d in product((1,3),(1,3),range(4),
-                                                         range(3),range(14),range(2))])
+                                                         range(3),range(14),range(3))])
     add("MtdOobConcat","first-capacity",[concat(3,1,1,0,6,0)],
         "first-only","Admission")
     add("MtdOobConcat","data-done-before-spare",[concat(3,1,1,0,4,1)],
         "stop-at-data","Complete")
+    add("MtdOobConcat","data-driven-member",[concat(3,1,0,0,7,1)],
+        "offer-whole-member","Complete")
+    def admission(at,d,o,staged=(0,1)):
+        return dict(at=at,d=d,o=o,staged=set(staged))
+    add("MtdOobWriteAdmission","whole-program-units",
+        [admission(a,d,o,st) for a,d,o,st in product((0,1,4,7,8,12),(0,1,4,5,8,9,12),
+                                                      (0,1,2,3,4,5,6), ((),(0,),(1,),(0,1)))])
+    add("MtdOobWriteAdmission","late-spare-rejection",[admission(0,12,5)],
+        "late-check","NoPartialProgram")
+    add("MtdOobWriteAdmission","valid-data-only-tail",[admission(0,8,2)],
+        "equal-counts","Result")
     for mutation,failure in (("none",None),("copy-before-correction","CorrectOutput")):
         result.append(dict(module="MtdDocg3Bch",name="provider-bch-"+mutation,expected=failure,
                            kind="mutation" if failure else "positive",constants=dict(Mutation=mutation)))

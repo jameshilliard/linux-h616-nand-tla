@@ -18,7 +18,8 @@ def main():
              "onenand.c": "drivers/mtd/nand/onenand/onenand_base.c"}
     paths.update({n: "drivers/mtd/"+n for n in ("mtdcore.c","mtdcore.h","mtdchar.c","mtdconcat.c")})
     src = {n:(root/path).read_text() for n,path in paths.items()}
-    assert "mtdchar_oob_tail_valid(" in src["mtdchar.c"], "requires the provider-aware implementation"
+    write_valid = "mtd->master.oob_write_valid = doc_oob_write_valid;" in src["docg3.c"]
+    assert write_valid or "mtdchar_oob_tail_valid(" in src["mtdchar.c"], "requires provider preflight"
     assert "docg3->oob_write_ofs = -1;" in src["docg3.c"].split("mtd->writebufsize =")[-1]
     functions = source_functions(src["mtdchar.c"], src["mtdcore.c"], src)
     functions["mtdcore.c"] += ["mtd_ooblayout_free","mtd_ooblayout_find_region","mtd_ooblayout_get_bytes",
@@ -30,8 +31,11 @@ def main():
     functions.update({"mtdconcat.c":(["concat_oob_device", "concat_read_oob"] if spans else
                                      ["concat_oob_write_region"]) + ["concat_write_oob"],
                       "docg3.c":["docg3_ooblayout_free","calc_block_sector"] +
-                                (["doc_ecc_bch_fix_data"] if split_bch else []) + ["doc_read_oob",
-                                 "doc_guess_autoecc","doc_fill_autooob","doc_backup_oob","doc_write_oob"],
+                                (["doc_ecc_bch_fix_data"] if split_bch else []) + ["doc_read_oob"] +
+                                (["doc_guess_autoecc"] if "doc_guess_autoecc(" in src["docg3.c"] else []) +
+                                ["doc_fill_autooob"] +
+                                (["doc_oob_write_valid"] if write_valid else []) +
+                                ["doc_backup_oob","doc_write_oob"],
                       "onenand.c":["onenand_transfer_auto_oob","onenand_read_oob_nolock",
                                    "onenand_read_ops_nolock","onenand_mlc_read_ops_nolock",
                                    "onenand_fill_auto_oob","onenand_write_ops_nolock",
@@ -45,6 +49,7 @@ def main():
                       (HERE/"tests/mtdchar_providers.c").read_text()))
     check("mtdchar-providers", {"check.c":unit,"mtd-abi.h":src["mtd-abi.h"]}, hashes,
           cc=opts.cc, flags=["-DCHECK_MEMBER_SPANS="+str(int(spans)),
+                             "-DCHECK_WRITE_VALID="+str(int(write_valid)),
                              "-DCHECK_SPLIT_BCH="+str(int(split_bch))],
           expected="durable write, retry, concat and no-progress checks passed",
           limits=["Spare bytes tagged by physical page and column, not physical flash.",

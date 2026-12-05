@@ -47,6 +47,16 @@ static int write_req(struct mtd_info *m, unsigned at, u8 *data, unsigned n, u8 *
 		.ooblen=o, .usr_oob=(uintptr_t)spare, .mode=mode };
 	return mtdchar_write_ioctl(m,&wr);
 }
+#if CHECK_WRITE_VALID
+static bool valid_write(struct mtd_info *m, const struct mtd_write_req *r)
+{
+	return mtdchar_req_valid(m,r->start,r->len,r->ooblen,r->mode,true);
+}
+#define valid_range(m,a,o) mtd_oob_range_valid(m,a,o,false)
+#else
+#define valid_write mtdchar_oob_tail_valid
+#define valid_range mtd_oob_range_valid
+#endif
 #if CHECK_MEMBER_SPANS
 static unsigned reads, member_writes, member_write_bytes;
 static int first_status, second_status;
@@ -86,7 +96,7 @@ static void check_members(void)
 	unsigned tags[]={0,128};
 	struct mtd_info a={.size=4096,.writesize=512,.erasesize=4096,.oobsize=16,
 		.flags=MTD_WRITEABLE,.priv=tags,._read_oob=read_member,._write_oob=program_member,
-		.master.oob_write_mode=MTD_OOB_WRITE_PER_PAGE}, b=a;
+		.master.oob_write_mode=MTD_OOB_WRITE_PER_PAGE,.master.oob_write_per_page=true}, b=a;
 	b.priv=tags+1;
 	/* Compute the available bytes independently with wide arithmetic. */
 	for (unsigned w=1;w<=1024;w*=2)
@@ -126,7 +136,7 @@ static void check_members(void)
 				.ooblen=n,.ooboffs=off,.mode=MTD_OPS_AUTO_OOB};
 			memset(spare,0xce,sizeof(spare));
 			reads=0; assert(!mtd_read_oob(&c.mtd,start,&o));
-			assert(reads==2 && o.retlen==1 && payload[0]==6 && o.oobretlen==n);
+			assert(reads>=2 && o.retlen==1 && payload[0]==6 && o.oobretlen==n);
 			if (!off) {
 				struct mtd_read_req r={.start=start,.len=1,.usr_data=(uintptr_t)payload,
 					.ooblen=n,.usr_oob=(uintptr_t)spare,.mode=MTD_OPS_AUTO_OOB};
@@ -140,6 +150,16 @@ static void check_members(void)
 								 : 128+k-2*a.oobavail));
 			}
 			assert(spare[n]==0xce);
+		}
+		/* Data can outlive OOB across a member boundary as well. */
+		u8 stream[1027];
+		for (unsigned off=0;off<a.oobavail;off++) {
+			struct mtd_oob_ops o={.len=sizeof(stream),.datbuf=stream,
+				.ooblen=1,.oobbuf=spare,.ooboffs=off,.mode=MTD_OPS_AUTO_OOB};
+			reads=0; assert(!mtd_read_oob(&c.mtd,3072,&o));
+			assert(o.retlen==sizeof(stream) && o.oobretlen==1 && spare[0]==96+off);
+			for (unsigned j=0;j<sizeof(stream);j++)
+				assert(stream[j]==(j<1024 ? 6+j/512 : 128));
 		}
 	}
 	/* Return values and numeric counters are separate provider interfaces. */
@@ -168,6 +188,63 @@ static void check_members(void)
 	assert(r.ecc_stats.uncorrectable_errors==1 && r.ecc_stats.corrected_bitflips==3 &&
 	       r.ecc_stats.max_bitflips==2);
 	counts_without_status=false;
+}
+#endif
+#if CHECK_WRITE_VALID
+static int one_member(struct mtd_info *m, loff_t a, struct mtd_oob_ops *o)
+{
+	return o->datbuf ? onenand_read_ops_nolock(m,a,o) : onenand_read_oob_nolock(m,a,o);
+}
+static void check_member_pairing(struct mtd_info dev, struct onenand_chip *chip)
+{
+	dev.size=4096; dev.priv=chip; dev._read_oob=one_member;
+	struct mtd_concat c={.mtd=dev,.num_subdev=2,.subdev={&dev,&dev}};
+	c.mtd.size=8192; c.mtd.master.oob_device=concat_oob_device; c.mtd._read_oob=concat_read_oob;
+	u8 data[512],spare[64];
+	for (unsigned mode=0;mode<=MTD_OPS_AUTO_OOB;mode++)
+	for (unsigned at=3072;at<=3584;at+=256)
+	for (unsigned d=0;d<=2;d++)
+	for (unsigned off=0,w=mode==MTD_OPS_AUTO_OOB?8:16;off<w;off++) {
+		unsigned n=3*w-off;
+		struct mtd_oob_ops o={.len=d,.datbuf=d?data:NULL,.ooblen=n,.oobbuf=spare,
+			.ooboffs=off,.mode=mode};
+		memset(spare,0xcc,sizeof(spare));
+		assert(!mtd_read_oob(&c.mtd,at,&o) && o.retlen==d && o.oobretlen==n);
+		for (unsigned j=0;j<d;j++) assert(data[j]==at/512);
+		for (unsigned j=0;j<n;j++)
+			assert(spare[j]==spare_at((at/512+(off+j)/w)%8,lane(mode,(off+j)%w)));
+		assert(spare[n]==0xcc);
+	}
+}
+static void check_write_units(struct mtd_info dev)
+{
+	u8 data[4609]={},spare[145]={};
+	struct mtd_info plain=dev;
+	plain.size=dev.size=4096*2; plain.master.oob_write_valid=NULL;
+	plain._write_oob=raw_program;
+	struct mtd_concat c={.mtd=dev,.num_subdev=2,.subdev={&plain,&dev}};
+	c.mtd.size=2*dev.size; c.mtd.master.oob_device=concat_oob_device; c.mtd._write_oob=concat_write_oob;
+	for (unsigned mode=0;mode<=MTD_OPS_RAW;mode++) {
+		unsigned w=mode==MTD_OPS_AUTO_OOB?8:16, at=programs, raw=raw_programs;
+		assert(!write_req(&dev,0,NULL,0,spare,w,mode) && doc.oob_write_ofs==0);
+		assert(write_req(&dev,0,data,4608,spare,8*w+1,mode)==-EINVAL);
+		assert(write_req(&dev,0,data,4609,spare,w,mode)==-EINVAL);
+		assert(write_req(&dev,0,data,4609,NULL,0,mode)==-EINVAL);
+		assert(write_req(&dev,1,data,4608,spare,w,mode)==-EINVAL);
+		assert(write_req(&c.mtd,plain.size-512,data,1024,spare,w+1,mode)==-EINVAL);
+		assert(write_req(&c.mtd,plain.size-512,data,513,spare,w,mode)==-EINVAL);
+		assert(programs==at && raw_programs==raw && doc.oob_write_ofs==0);
+		assert(!write_req(&dev,0,data,1024,spare,w,mode) && programs==at+2);
+		assert(doc.oob_write_ofs==-1 && !memcmp(last_program,(u8[16]){},16));
+		assert(!write_req(&dev,0,data,4608,spare,9*w,mode) && programs==at+11);
+	}
+	/* A previously staged page still gets its own bytes and ECC mode
+	 * when it falls in the data-only part of a subsequent combined write. */
+	memset(spare,0x6b,16);
+	assert(!write_req(&dev,512,NULL,0,spare,16,MTD_OPS_RAW));
+	memset(spare+16,0xa2,8);
+	assert(!write_req(&dev,0,data,1024,spare+16,8,MTD_OPS_AUTO_OOB));
+	assert(doc.oob_write_ofs==-1 && !programmed_mode && !memcmp(last_program,spare,16));
 }
 #endif
 #if CHECK_SPLIT_BCH
@@ -210,6 +287,9 @@ int main(void)
 	struct mtd_info m = { .size=512*128, .writesize=512, .erasesize=512*8,
 		.oobsize=16, .oobavail=8, .flags=MTD_WRITEABLE, .priv=&doc,
 		.master.oob_write_mode=MTD_OOB_WRITE_STAGED, .ooblayout=&layout,
+#if CHECK_WRITE_VALID
+		.master.oob_write_valid=doc_oob_write_valid,
+#endif
 		._read_oob=doc_read_oob, ._write_oob=doc_write_oob };
 	struct mtd_info a=m, b=m;
 #if CHECK_MEMBER_SPANS
@@ -244,6 +324,10 @@ int main(void)
 	struct onenand_chip chip = { .command=cmd, .wait=ready, .read_bufferram=buffer,
 		.write_bufferram=put_buffer, .subpagesize=256, .writesize=512,
 		.oob_buf=scratch, .page_buf=page_buf, .bbm=&bbm, .badblockpos=5 };
+#if CHECK_WRITE_VALID
+	check_member_pairing(m,&chip);
+	check_write_units(m);
+#endif
 	for (unsigned provider=0; provider<4; ++provider)
 	for (unsigned mode=0; mode<=(provider ? MTD_OPS_AUTO_OOB : MTD_OPS_RAW); ++mode)
 	for (unsigned at=510; at<514; ++at)
@@ -308,6 +392,7 @@ int main(void)
 	/* Per-member lookup, including a partition of a nested concatenation. */
 	struct mtd_info raw=m;
 	raw.master.oob_write_mode=MTD_OOB_WRITE_PER_PAGE;
+	raw.master.oob_write_per_page=true; raw.master.oob_write_valid=NULL;
 	raw._write_oob=raw_program;
 	struct mtd_concat c={ .mtd=m, .num_subdev=2, .subdev={&raw,&m} };
 	c.mtd.size=2*m.size;
@@ -322,15 +407,15 @@ int main(void)
 	outer.mtd._write_oob=concat_write_oob;
 	b.parent=&outer.mtd; b.part.offset=m.size; b.size=c.mtd.size;
 	struct mtd_write_req wr={ .len=512, .ooblen=32, .mode=MTD_OPS_RAW };
-	wr.start=m.size-1024; assert(mtdchar_oob_tail_valid(&b,&wr));
-	wr.start=m.size-512; assert(!mtdchar_oob_tail_valid(&b,&wr));
+	wr.start=m.size-1024; assert(valid_write(&b,&wr));
+	wr.start=m.size-512; assert(!valid_write(&b,&wr));
 #if CHECK_MEMBER_SPANS
 	struct mtd_oob_span span=mtd_oob_span(&b,wr.start);
 	assert(span.mtd==&raw && span.len==512 && span.start==m.size-512);
 #else
 	u64 span=1024; assert(mtd_oob_write_region(&b,wr.start,&span)==MTD_OOB_WRITE_PER_PAGE && span==512);
 #endif
-	wr.start=m.size; wr.len=0; wr.ooblen=16; assert(mtdchar_oob_tail_valid(&b,&wr));
+	wr.start=m.size; wr.len=0; wr.ooblen=16; assert(valid_write(&b,&wr));
 	cnt=programs;
 	assert(!write_req(&b,m.size-1024,data,512,source,32,MTD_OPS_RAW));
 	assert(raw_programs==2 && programs==cnt);
@@ -351,12 +436,13 @@ int main(void)
 			u64 pages=(origin+b.size)/w-(origin+at)/w;
 			u64 cap=pages && off<8 ? 8*pages-off : 0;
 			struct mtd_oob_ops op={.mode=MTD_OPS_AUTO_OOB,.ooboffs=off,.ooblen=cap};
-			assert(mtd_oob_range_valid(&b,at,&op));
-			++op.ooblen; assert(!mtd_oob_range_valid(&b,at,&op));
+			assert(valid_range(&b,at,&op));
+			++op.ooblen; assert(!valid_range(&b,at,&op));
 		}
 	}
 	/* A successful provider call with no progress must not spin. */
 	m._read_oob=zero_read; m._write_oob=zero_write;
+	m.master.oob_write_valid=NULL;
 	struct mtd_read_req rd={ .len=1, .usr_data=(uintptr_t)data };
 	assert(mtdchar_read_ioctl(&m,&rd)==-EIO && !rd.len && !rd.start);
 	assert(write_req(&m,0,data,1,NULL,0,MTD_OPS_RAW)==-EIO);

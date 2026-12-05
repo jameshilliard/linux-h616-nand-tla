@@ -56,7 +56,8 @@ struct mtd_info {
 	u64 size;
 	u32 writesize, erasesize, oobsize, oobavail;
 	struct {
-		bool oob_write_per_page; /* earlier source revisions */
+		bool oob_write_per_page;
+		bool (*oob_write_valid)(struct mtd_info *, u64, struct mtd_oob_ops *, bool);
 		enum mtd_oob_write_mode oob_write_mode;
 		enum mtd_oob_write_mode (*oob_write_region)(struct mtd_info *, u64, u64 *);
 		struct mtd_info *(*oob_device)(struct mtd_info *, u64 *);
